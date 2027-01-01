@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="theme-color" content="#07050c">
+  <meta name="robots" content="noindex">
+  <title>AetherWorld Go!</title>
+  <style>
+    html, body, canvas {
+      margin: 0;
+      overflow: hidden;
+      touch-action: none;
+      overscroll-behavior: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body {
+      background: #07050c;
+      color: #ece8f4;
+      font: 16px system-ui, sans-serif;
+      text-align: center;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    section {
+      position: fixed;
+      inset: 0;
+      background: #07050c;
+      display: grid;
+      place-content: center;
+      padding: 1.5rem;
+    }
+    section[hidden], .rotate { display: none; }
+    h1 { font-size: clamp(1.6rem, 6vw, 2.5rem); }
+    p { color: #a39eb8; max-width: 28rem; }
+    .track { height: 4px; background: #282335; }
+    .fill { height: 100%; width: 0; background: #eab849; }
+    button {
+      justify-self: center;
+      padding: .8rem 1.5rem;
+      font: inherit;
+      color: #07050c;
+      background: #eab849;
+      border: 0;
+      border-radius: 8px;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .fill { transition: width .15s linear; }
+    }
+    @media (orientation: portrait) and (pointer: coarse) {
+      .rotate { display: grid; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+  <section id="loading">
+    <h1></h1>
+    <div class="track"><div class="fill"></div></div>
+    <p id="percent"></p>
+    <p id="hint"></p>
+  </section>
+  <section class="rotate"><h2></h2></section>
+  <section id="failure" hidden>
+    <p id="message" role="alert"></p>
+    <button type="button"></button>
+  </section>
+  <script>
+    // Tools/web/pack.mjs fills this in for hosts that cannot send Brotli.
+    const packed = {"dataUrl":{"type":"application/octet-stream","size":132028777,"files":["Build/bea186f0928d.0.bin","Build/bea186f0928d.1.bin","Build/bea186f0928d.2.bin","Build/bea186f0928d.3.bin","Build/bea186f0928d.4.bin","Build/bea186f0928d.5.bin","Build/bea186f0928d.6.bin"]},"frameworkUrl":{"type":"text/javascript","size":82015,"files":["Build/5a2ea054996f.0.bin"]},"codeUrl":{"type":"application/wasm","size":14858235,"files":["Build/c47372a4c6d9.0.bin"]}};
+    const canvas = document.querySelector('canvas');
+    const loading = document.getElementById('loading');
+    const failure = document.getElementById('failure');
+    const retry = document.querySelector('button');
+    const fill = document.querySelector('.fill');
+    const percent = document.getElementById('percent');
+    document.querySelector('h1').textContent = document.title;
+    document.querySelector('h2').textContent = 'Telefonu yan çevir';
+    document.getElementById('hint').textContent = 'İlk açılışta büyük bir indirme var, Wi-Fi önerilir.';
+    retry.textContent = 'Yeniden dene';
+    retry.onclick = () => location.reload();
+
+    for (const event of ['gesturestart', 'contextmenu']) {
+      document.addEventListener(event, e => e.preventDefault(), { passive: false });
+    }
+
+    function progress(value) {
+      const label = Math.round(value * 100) + '%';
+      fill.style.width = label;
+      percent.textContent = label;
+    }
+
+    function fail(error) {
+      console.error(error);
+      loading.hidden = true;
+      document.getElementById('message').textContent =
+        'Oyun durdu. Telefonun belleği yetmemiş olabilir; diğer sekmeleri kapatıp yeniden dene.';
+      failure.hidden = false;
+      return true;
+    }
+
+    function offline(error) {
+      fail(error);
+      document.getElementById('message').textContent = 'İndirme yarıda kaldı. Bağlantını kontrol edip yeniden dene.';
+    }
+
+    // Harmless rejections (Safari refusing sound before the first touch) must not stop a running game.
+    function scriptError(message) {
+      if (/RuntimeError|abort\(|out of memory|enlarge memory|allocat/i.test(message)) return fail(message);
+      console.error(message);
+      return true;
+    }
+
+    // Names carry a hash of the content, so a copy the browser already has is always right.
+    async function download(url, received) {
+      for (let attempt = 1; ; attempt++) {
+        let count = 0;
+        try {
+          const response = await fetch(url, { cache: 'force-cache' });
+          if (!response.ok) throw new Error(url + ' ' + response.status);
+          const reader = response.body.getReader();
+          const chunks = [];
+          for (let part = await reader.read(); !part.done; part = await reader.read()) {
+            chunks.push(part.value);
+            count += part.value.length;
+            received(part.value.length);
+          }
+          return new Blob(chunks);
+        } catch (error) {
+          received(-count);
+          if (attempt === 3) throw error;
+        }
+      }
+    }
+
+    async function unpack(config) {
+      const files = Object.entries(packed);
+      const total = files.reduce((sum, [, file]) => sum + file.size, 0);
+      let done = 0;
+      const received = bytes => progress(0.9 * (done += bytes) / total);
+      await Promise.all(files.map(async ([key, file]) => {
+        const pieces = await Promise.all(file.files.map(url => download(url, received)));
+        const stream = new Blob(pieces).stream().pipeThrough(new DecompressionStream('gzip'));
+        const blob = await new Response(stream, { headers: { 'Content-Type': file.type } }).blob();
+        config[key] = URL.createObjectURL(blob);
+      }));
+    }
+
+    function supported() {
+      // i8x16.splat and i8x16.popcnt
+      const simd = new Uint8Array([
+        0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,
+        10,10,1,8,0,65,0,253,15,253,98,11
+      ]);
+      return typeof WebAssembly !== 'undefined' && WebAssembly.validate(simd) &&
+        !!document.createElement('canvas').getContext('webgl2');
+    }
+
+    function start() {
+      progress(0);
+      if (!supported()) {
+        loading.hidden = true;
+        retry.hidden = true;
+        document.getElementById('message').textContent =
+          "Bu tarayıcı oyunu açamıyor. iPhone'da iOS 16.4 veya üstü gerekir.";
+        failure.hidden = false;
+        return;
+      }
+
+      const ipad = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+      if (ipad) {
+        try {
+          Object.defineProperty(navigator, 'appVersion', { value: navigator.appVersion + ' Mobile' });
+        } catch (error) {
+          console.warn(error);
+        }
+      }
+
+      const config = {
+        dataUrl: 'Build/WebAccount.data.br',
+        frameworkUrl: 'Build/WebAccount.framework.js.br',
+        codeUrl: 'Build/WebAccount.wasm.br',
+        streamingAssetsUrl: 'StreamingAssets',
+        companyName: "DefaultCompany",
+        productName: "AetherWorldGo!",
+        productVersion: "0.1.0",
+        autoSyncPersistentDataPath: true,
+        errorHandler: scriptError,
+        showBanner(message, type) {
+          if (type === 'error') fail(message);
+          else console.warn(message);
+        }
+      };
+      if (ipad || (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches)) {
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      }
+
+      canvas.addEventListener('webglcontextlost', fail);
+      const loader = document.createElement('script');
+      loader.src = 'Build/WebAccount.loader.js';
+      loader.onerror = offline;
+      loader.onload = async () => {
+        try {
+          if (packed) await unpack(config);
+          await createUnityInstance(canvas, config, value => progress(packed ? 0.9 + 0.1 * value : value));
+          loading.hidden = true;
+        } catch (error) {
+          if (error instanceof TypeError || /Build\//.test(error)) offline(error);
+          else fail(error);
+        }
+      };
+      document.body.appendChild(loader);
+    }
+
+    try {
+      start();
+    } catch (error) {
+      fail(error);
+    }
+  </script>
+</body>
+</html>
